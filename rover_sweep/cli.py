@@ -32,6 +32,12 @@ def main():
                    help="Elevation offset subtracted from DEM. "
                         "'auto' (default) detects UInt16=32768 / GDAL band offset. "
                         "'none' for raw values. Or a number, e.g. 32768.")
+    p.add_argument("--pairs-file", type=str, default=None,
+                   help="Path to a pair CSV (columns: start_row,start_col,end_row,end_col). "
+                        "If the file exists it is loaded and used for every angle and every backend "
+                        "(ensuring identical pairs across runs). If the path is given but does not "
+                        "exist, pairs are generated and saved there. If omitted, a cache file is "
+                        "written under <project>/pairs_cache/ keyed by (DEM, shape, seed, n-pairs).")
     args = p.parse_args()
 
     from . import config
@@ -66,6 +72,8 @@ def main():
     print(f"  elev (m above areoid): min={e_min:.1f}  max={e_max:.1f}  relief={e_max-e_min:.1f}  "
           f"(offset={args.elev_offset})")
 
+    pairs_file = Path(args.pairs_file) if args.pairs_file else None
+
     results = run_sweep(
         elev=elev,
         valid_mask=valid_mask,
@@ -81,6 +89,8 @@ def main():
         k_rough=args.k_rough if args.k_rough is not None else config.COST_K_ROUGH,
         hfm_subset_size=args.hfm_subset_size if args.hfm_subset_size is not None else config.HFM_SUBSET_SIZE,
         verbose=args.verbose,
+        pairs_file=pairs_file,
+        dem_stem=tif.stem,
     )
 
     print(f"\nDone. {len(results)} angles processed. Output: {out_dir}")

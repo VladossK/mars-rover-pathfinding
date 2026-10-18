@@ -27,46 +27,73 @@ def write_summary_csv(summary_rows: list[dict], path: Path) -> None:
         w.writerows(summary_rows)
 
 
-def plot_reachability(elev, dist_2d, valid_mask, start_rc, sample_path_rc, angle, out_path, pixel_size):
-    """Two-panel PNG: topography + sample path | reachability heatmap (km)."""
+def plot_reachability(elev, dist_2d, valid_mask, sample_path_rc, angle, out_path, pixel_size):
+    """Two-panel PNG: topography + sample path | reachability heatmap (km).
+
+    Conventions (both panels):
+      • origin="lower" — (row=0, col=0) rendered at the BOTTOM-LEFT.
+      • Left: 'terrain' cmap — low elev = blue (water), high = brown/white
+        (mountain). Sample path drawn red, start/end markers at endpoints.
+      • Right: 'plasma' distance heatmap, black = unreachable, with ONLY
+        start/end markers of the same pair (no path line).
+    """
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 2, figsize=(18, 8))
 
+    START_COLOR = "#32CD32"     # limegreen — vivid against terrain + plasma
+    END_COLOR   = "#DC143C"     # crimson  — vivid against terrain + plasma
+    MARKER_KW = dict(s=150, zorder=6, edgecolor="black", linewidth=1.5)
+
+    # ── Left: topography + sample path ─────────────────────────────────────
     ax = axes[0]
     elev_for_plot = np.where(valid_mask, elev, np.nan)
-    vmin = float(np.nanmin(elev_for_plot))
-    vmax = float(np.nanmax(elev_for_plot))
-    im_elev = ax.imshow(elev_for_plot, cmap="terrain", origin="upper", vmin=vmin, vmax=vmax)
-    cbar_e = fig.colorbar(im_elev, ax=ax, fraction=0.046, pad=0.04)
-    cbar_e.set_label("Elevation (m)", fontsize=10)
-    ax.set_title(f"Topography + sample path  (angle={angle}°)")
-    ax.set_xlabel("Column"); ax.set_ylabel("Row")
+    raw_min = float(np.nanmin(elev_for_plot))
+    raw_max = float(np.nanmax(elev_for_plot))
+    if not np.isfinite(raw_min) or not np.isfinite(raw_max) or raw_max <= raw_min:
+        raw_min, raw_max = 0.0, 1.0
+    # Shift for display so the colorbar always starts at 0 (deepest = blue) and
+    # rises to (raw_max - raw_min) (highest = brown). Mars patches with values
+    # like (-4364, +862) otherwise confuse the colorbar — the "0" label sits
+    # near vmax (83% up) instead of at the bottom, so blue appears far from 0.
+    elev_display = elev_for_plot - raw_min
+    vmax = raw_max - raw_min
+    im_elev = ax.imshow(elev_display, cmap="terrain", origin="lower",
+                        vmin=0.0, vmax=vmax)
+    cbar_e = fig.colorbar(im_elev, ax=ax, fraction=0.046, pad=0.04,
+                           label="Elevation (m)")
+    ax.set_title(f"Topographical Map + Rover Path  (slope={angle}°)", fontsize=13)
+    ax.set_xlabel("Column (pixels)")
+    ax.set_ylabel("Row (pixels)")
+
     if sample_path_rc is not None and len(sample_path_rc) >= 2:
         rs = sample_path_rc[:, 0]
         cs = sample_path_rc[:, 1]
-        ax.plot(cs, rs, color="red", linewidth=1.2, label="sample path (1 of 200)")
-        ax.scatter(cs[0], rs[0], c="lime", s=70, zorder=6,
-                    label=f"path start ({rs[0]},{cs[0]})")
-        ax.scatter(cs[-1], rs[-1], c="magenta", s=70, zorder=6,
-                    label=f"path end ({rs[-1]},{cs[-1]})")
-        ax.legend(loc="upper right", fontsize=8)
+        ax.plot(cs, rs, color="red", linewidth=1.5, label="sample path")
+        ax.scatter(cs[0],  rs[0],  c=START_COLOR, marker="o", label="start", **MARKER_KW)
+        ax.scatter(cs[-1], rs[-1], c=END_COLOR,   marker="o", label="end",   **MARKER_KW)
+        ax.legend(loc="upper right", fontsize=9)
 
+    # ── Right: reachability heatmap (start/end only, no path) ──────────────
     ax2 = axes[1]
     dist_km = dist_2d / 1000.0
     masked_invalid = np.ma.masked_where(~valid_mask, dist_km)
     cmap = plt.cm.plasma.copy()
     cmap.set_bad(color="black")
     masked_unreach = np.ma.masked_where(np.isinf(masked_invalid), masked_invalid)
-    im = ax2.imshow(masked_unreach, cmap=cmap, origin="upper")
-    fig.colorbar(im, ax=ax2, fraction=0.046, pad=0.04,
-                  label="Cost-weighted distance from reach-start (km)")
-    ax2.set_title(f"Reachability field from ({start_rc[0]},{start_rc[1]})  (angle={angle}°)")
-    ax2.set_xlabel("Column"); ax2.set_ylabel("Row")
-    ax2.scatter(start_rc[1], start_rc[0], c="lime", s=120, zorder=6,
-                 marker="*", edgecolor="black", linewidth=1,
-                 label=f"reach-map start ({start_rc[0]},{start_rc[1]})")
-    ax2.legend(loc="upper right", fontsize=8)
+    im = ax2.imshow(masked_unreach, cmap=cmap, origin="lower")
+    cbar = fig.colorbar(im, ax=ax2, fraction=0.046, pad=0.04)
+    cbar.set_label("Distance from start (km)", fontsize=10)
+    ax2.set_title(f"Reachability Map  (MAX_SLOPE={angle}°)", fontsize=13)
+    ax2.set_xlabel("Column (pixels)")
+    ax2.set_ylabel("Row (pixels)")
+
+    if sample_path_rc is not None and len(sample_path_rc) >= 2:
+        rs = sample_path_rc[:, 0]
+        cs = sample_path_rc[:, 1]
+        ax2.scatter(cs[0],  rs[0],  c=START_COLOR, marker="o", label="start", **MARKER_KW)
+        ax2.scatter(cs[-1], rs[-1], c=END_COLOR,   marker="s", label="end",   **MARKER_KW)
+        ax2.legend(loc="upper right", fontsize=9)
 
     plt.suptitle(f"Mars Rover  |  pixel={pixel_size:.0f} m  |  max_slope={angle}°", y=1.01)
     plt.tight_layout()

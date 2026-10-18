@@ -57,6 +57,39 @@ def pixel_max_slope(elev: np.ndarray, pixel_size: float) -> np.ndarray:
     return slope.astype(np.float32)
 
 
+def pixel_min_passable_slope(elev: np.ndarray, valid_mask: np.ndarray,
+                              pixel_size: float) -> np.ndarray:
+    """Min over VALID 8-neighbors of arctan(|dz|/h_dist), in degrees.
+
+    Used by FMM-style backends to mirror astar's edge-graph rule: a cell is
+    passable iff there is at least one valid neighbor with slope <= threshold.
+    Cells with no valid neighbors (or all neighbors out-of-bounds) get +inf.
+    """
+    H, W = elev.shape
+    e = elev.astype(np.float64, copy=False)
+    slope = np.full((H, W), np.inf, dtype=np.float64)
+    for k in range(8):
+        dr = int(_DR8[k])
+        dc = int(_DC8[k])
+        h_dist = float(_DD8[k]) * pixel_size
+        shifted_e = np.roll(e, shift=(-dr, -dc), axis=(0, 1))
+        shifted_v = np.roll(valid_mask, shift=(-dr, -dc), axis=(0, 1))
+        dz = np.abs(shifted_e - e)
+        s = np.degrees(np.arctan2(dz, h_dist))
+        neighbor_ok = shifted_v.copy()
+        if dr == 1:
+            neighbor_ok[-1, :] = False
+        elif dr == -1:
+            neighbor_ok[0, :] = False
+        if dc == 1:
+            neighbor_ok[:, -1] = False
+        elif dc == -1:
+            neighbor_ok[:, 0] = False
+        s_masked = np.where(neighbor_ok, s, np.inf)
+        slope = np.minimum(slope, s_masked)
+    return slope.astype(np.float32)
+
+
 def terrain_ruggedness_index(elev: np.ndarray) -> np.ndarray:
     """TRI = sqrt(mean((elev[3x3] - elev[r,c])^2)), 3x3 window.
 
@@ -97,14 +130,16 @@ def build_cost_map(
     cost = (1 + k_slope * tan(slope_rad)) * (1 + k_rough * tri_norm)
 
     Returns dict with arrays:
-        slope_deg  — float32[H, W] max 8-neighbor slope (degrees)
-        tri        — float32[H, W] TRI (meters)
-        tri_norm   — float32[H, W] normalized to ~[0, 1]
-        cost       — float32[H, W] >=1, +inf at invalid cells
+        slope_deg      — float32[H, W] max 8-neighbor slope (degrees)
+        min_slope_deg  — float32[H, W] min slope among VALID 8-neighbors
+        tri            — float32[H, W] TRI (meters)
+        tri_norm       — float32[H, W] normalized to ~[0, 1]
+        cost           — float32[H, W] >=1, +inf at invalid cells
     Invalid cells get +inf in cost.
     """
     elev_filled = fill_nodata_nearest(elev, valid_mask)
     slope_deg = pixel_max_slope(elev_filled, pixel_size)
+    min_slope_deg = pixel_min_passable_slope(elev_filled, valid_mask, pixel_size)
     tri = terrain_ruggedness_index(elev_filled)
 
     if tri_normalize == "max":
@@ -124,6 +159,7 @@ def build_cost_map(
     return {
         "elev_filled": elev_filled,
         "slope_deg": slope_deg,
+        "min_slope_deg": min_slope_deg,
         "tri": tri,
         "tri_norm": tri_norm,
         "cost": cost,

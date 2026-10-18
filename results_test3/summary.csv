@@ -1,0 +1,3 @@
+angle,backend,n_success,n_fail,mean_vec_2d_m,mean_vec_3d_m,mean_path_len_m,mean_path_len_3d_m,mean_path_max_slope_deg,mean_path_mean_slope_deg,mean_climb_m,mean_descent_m,mean_time_ms,reachable_pixels,unreachable_pixels,reachable_pct,unreachable_pct,nodata_pct,area_total_km2,area_reachable_km2,area_unreachable_km2,area_nodata_km2,full_reach_time_s
+5,astar,26,24,195973.07,195975.25,305026.15,305290.34,4.858,1.858,4883.92,5238.77,176.59,2968986,1031014,0.742247,0.257754,0.0,160000.0,118759.44,41240.56,0.0,1.434
+10,astar,47,3,197706.0,197710.27,221106.87,221702.38,9.838,3.093,5966.81,6215.15,116.17,3952460,47540,0.988115,0.011885,0.0,160000.0,158098.4,1901.6,0.0,1.862

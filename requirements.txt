@@ -1,0 +1,47 @@
+# Mars Rover Slope-Sweep Reachability — Python dependencies
+# Tested on Python 3.11 (Windows + WSL, 16 GB RAM).
+# Install with:  pip install -r requirements.txt
+#
+# NOTE on GDAL: pip-installing gdal is unreliable on Windows. Preferred path:
+#     conda install -c conda-forge gdal
+# Alternative on Windows (pip): use Christoph Gohlke's wheels or
+#     pip install gdal --find-links https://girder.github.io/large_image_wheels
+
+# --- Core numerics ---
+numpy>=1.23
+scipy>=1.10           # sparse, csgraph.dijkstra, ndimage.label, stats (KS, Wilcoxon)
+
+# --- Performance ---
+numba>=0.57           # JIT for A* / Theta* in rover_sweep/pathfinder.py
+
+# --- Pathfinding-specific ---
+scikit-fmm>=2023.4.2  # 2nd-order eikonal solver (hybrid/hfm reachability)
+
+# --- DEM I/O ---
+# gdal is special-cased above. Uncomment ONLY if your environment supports pip-install:
+# gdal>=3.6
+
+# --- Plotting + UX ---
+matplotlib>=3.7
+tqdm>=4.65
+
+# --- Tests ---
+pytest>=7.4
+
+# --- Optional GPU (anisotropic HFM via Mirebeau's agd) -----------------------
+# Without these, the `hfm` backend silently falls back to CPU scikit-fmm.
+# Verified working on Windows 11 + RTX 3050 + driver 591.86 (CUDA 13.1 capable).
+# If you do NOT want GPU, leave the entire block commented out.
+cupy-cuda12x>=14.0
+agd>=0.2.16
+# Windows-only: cupy ships without CUDA runtime DLLs and the system NVIDIA
+# driver alone does not provide nvrtc/cublas/cufft/etc. These pip wheels
+# bundle them so no CUDA Toolkit install is required. On Linux these are
+# usually pulled in automatically as cupy dependencies.
+nvidia-cuda-nvrtc-cu12
+nvidia-cuda-runtime-cu12
+nvidia-cublas-cu12
+nvidia-cufft-cu12
+nvidia-curand-cu12
+nvidia-cusparse-cu12
+nvidia-cusolver-cu12

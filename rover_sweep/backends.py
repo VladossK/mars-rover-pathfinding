@@ -55,7 +55,8 @@ class BackendContext:
     H: int
     W: int
     cost_map: np.ndarray        # float32[H, W] >= 1, +inf in invalid
-    slope_deg: np.ndarray       # float32[H, W]
+    slope_deg: np.ndarray       # float32[H, W] max 8-neighbor slope
+    min_slope_deg: np.ndarray   # float32[H, W] min slope among VALID neighbors
     elev_flat: np.ndarray = field(init=False)
     valid_flat_u8: np.ndarray = field(init=False)
     cost_flat: np.ndarray = field(init=False)
@@ -129,13 +130,21 @@ class HybridBackend:
         self.pathfinder: ThetaStarPathfinder | None = None
         self._ctx: BackendContext | None = None
         self._angle = None
+        self._csr = None
         self._passable_mask: np.ndarray | None = None
         self._effective_cost: np.ndarray | None = None
 
     def prepare(self, ctx: BackendContext, angle: float) -> None:
         self._ctx = ctx
         self._angle = float(angle)
-        passable = (ctx.slope_deg <= self._angle) & ctx.valid_mask
+        # Reachability uses the SAME per-edge Dijkstra graph as astar, so the two
+        # backends agree on which cells are physically reachable. Isotropic FMM
+        # could not enforce per-edge slope limits: it flooded across any two
+        # adjacent "passable" cells even when the edge between them was a cliff.
+        edge_mask = build_edge_mask(ctx.elev, ctx.valid_mask, self._angle, ctx.pixel_size)
+        self._csr = edge_mask_to_csr(edge_mask, ctx.pixel_size)
+        # Lenient min-slope passable mask still gates the Theta* cost surface.
+        passable = (ctx.min_slope_deg <= self._angle) & ctx.valid_mask
         self._passable_mask = passable
         effective = ctx.cost_map.copy()
         effective[~passable] = np.float32(np.inf)
@@ -145,10 +154,11 @@ class HybridBackend:
                                                   heap_cap_mult=config.HEAP_CAPACITY_MULT)
 
     def reachability(self, start_rc):
-        return fmm_reachability(
-            self._passable_mask, self._effective_cost, start_rc,
-            pixel_size=self._ctx.pixel_size, order=2,
-        )
+        sr, sc = int(start_rc[0]), int(start_rc[1])
+        ctx = self._ctx
+        idx = sr * ctx.W + sc
+        dist_flat = full_dijkstra(self._csr, idx)
+        return dist_flat.reshape(ctx.H, ctx.W)
 
     def find_path(self, start_rc, end_rc):
         ctx = self._ctx
@@ -181,11 +191,13 @@ class HfmBackend:
         self._effective_cost: np.ndarray | None = None
         self._tt_cache: dict[tuple[int, int], np.ndarray] = {}
         self.gpu_ok, self.gpu_msg = detect_hfm_gpu()
+        self._gpu_keys_probed = False  # one-shot diagnostic on first GPU run
 
     def prepare(self, ctx: BackendContext, angle: float) -> None:
         self._ctx = ctx
         self._angle = float(angle)
-        passable = (ctx.slope_deg <= self._angle) & ctx.valid_mask
+        # Match astar's per-edge rule (see HybridBackend.prepare comment).
+        passable = (ctx.min_slope_deg <= self._angle) & ctx.valid_mask
         self._passable_mask = passable
         effective = ctx.cost_map.copy()
         effective[~passable] = np.float32(np.inf)
@@ -197,7 +209,9 @@ class HfmBackend:
             try:
                 return self._hfm_gpu_field(start_rc)
             except Exception as e:
-                print(f"  [hfm] GPU path failed ({e}); falling back to CPU FMM")
+                print(f"  [hfm] GPU path failed ({e!r}); disabling GPU for the "
+                      f"rest of this run, falling back to CPU FMM.")
+                self.gpu_ok = False  # don't burn ~0.2s/pair retrying a broken path
         return fmm_reachability(
             self._passable_mask, self._effective_cost, start_rc,
             pixel_size=self._ctx.pixel_size, order=2,
@@ -252,22 +266,77 @@ class HfmBackend:
         path.reverse()
         return np.asarray(path, dtype=np.int32)
 
+    _AGD_VALUE_KEYS = ("values", "value", "tt", "travel_time", "arrival_time",
+                        "TravelTime", "u")
+
     def _hfm_gpu_field(self, start_rc) -> np.ndarray:
+        """GPU eikonal solve via agd HFM (Mirebeau).
+
+        - sides + gridScale in PHYSICAL units (meters), not pixels.
+        - 'walls' = hard barriers (front cannot leak); 1e18 cost = soft, leaks.
+        - order=2 matches the scikit-fmm CPU path. agd defaults to order=1,
+          which produces visible staircase rays from the seed point.
+        """
         from agd.Eikonal import dictIn
         ctx = self._ctx
         H, W = ctx.H, ctx.W
+        h = float(ctx.pixel_size)
+        passable = self._passable_mask
+
         cost = self._effective_cost.astype(np.float64, copy=True)
-        cost[~np.isfinite(cost)] = 1e18
+        cost[~passable] = 1.0  # neutralised, hard-blocked by walls below
+
         d = dictIn({'model': 'Isotropic2', 'arrayOrdering': 'RowMajor'})
-        d.SetRect(sides=[[0.0, float(H)], [0.0, float(W)]], dimx=H)
+        d.SetRect(
+            sides=[[0.0, float(H) * h], [0.0, float(W) * h]],
+            gridScale=h,
+        )
         d['cost'] = cost
-        d['seed'] = np.array([float(start_rc[0]) + 0.5, float(start_rc[1]) + 0.5])
-        d['gridScale'] = float(ctx.pixel_size)
+        d['walls'] = ~passable
+        d['seed'] = np.array([(float(start_rc[0]) + 0.5) * h,
+                              (float(start_rc[1]) + 0.5) * h])
+        d['order'] = 2
         d['mode'] = 'gpu_transfer'
+        d['exportValues'] = 1  # some agd versions require this for GPU output
         out = d.Run()
-        tt = np.asarray(out['values'], dtype=np.float64)
+
+        tt_raw = self._extract_agd_values(out)
+        tt = np.asarray(tt_raw, dtype=np.float64)
+        if tt.shape != (H, W):
+            if tt.shape == (W, H):
+                tt = tt.T
+            else:
+                raise ValueError(f"agd returned shape {tt.shape}, expected {(H, W)} or {(W, H)}")
         tt = np.where(self._passable_mask, tt, np.inf)
         return tt
+
+    def _extract_agd_values(self, out):
+        """Extract the travel-time field from agd-HFM output across versions.
+
+        agd >=0.2.x returns a `dictOut` which is a MutableMapping (NOT a dict
+        subclass), so isinstance(out, dict) is False. Treat any Mapping
+        uniformly via key access.
+        """
+        from collections.abc import Mapping
+        if isinstance(out, Mapping):
+            for k in self._AGD_VALUE_KEYS:
+                if k in out:
+                    return out[k]
+            if not self._gpu_keys_probed:
+                self._gpu_keys_probed = True
+                print(f"  [hfm] agd output keys observed: {list(out.keys())}")
+            raise KeyError(f"no recognised travel-time key in agd output "
+                           f"(keys={list(out.keys())})")
+        # Fallback: object with attributes (older agd builds)
+        for k in self._AGD_VALUE_KEYS:
+            v = getattr(out, k, None)
+            if v is not None and not callable(v):
+                return v
+        if not self._gpu_keys_probed:
+            self._gpu_keys_probed = True
+            attrs = [a for a in dir(out) if not a.startswith('_')]
+            print(f"  [hfm] agd output is {type(out).__name__}; attrs={attrs}")
+        raise AttributeError(f"agd output {type(out).__name__} has no recognised value attr")
 
 
 # ---------------------------------------------------------------------------

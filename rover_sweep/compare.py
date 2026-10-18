@@ -29,6 +29,14 @@ def main():
     p.add_argument("--backends", type=str, default="astar,hybrid,hfm")
     p.add_argument("--hfm-subset-size", type=int, default=30)
     p.add_argument("--pixel-size", type=float, default=None)
+    p.add_argument("--pairs-seed", type=int, default=config.PAIRS_SEED,
+                   help=f"RNG seed for pair generation (default: {config.PAIRS_SEED}). "
+                        "Same value across machines -> identical pairs.")
+    p.add_argument("--reach-seed", type=int, default=config.REACH_SEED,
+                   help=f"RNG seed for reachability start point (default: {config.REACH_SEED}).")
+    p.add_argument("--pairs-file", type=str, default=None,
+                   help="Path to a shared pair CSV used for every backend and angle. "
+                        "If omitted, a cache file under <project>/pairs_cache/ is used.")
     args = p.parse_args()
 
     tif = Path(args.tif) if args.tif else config.TIFF_FILE
@@ -47,6 +55,8 @@ def main():
     angles = [int(a.strip()) for a in args.angles.split(",")]
     backends = [b.strip() for b in args.backends.split(",")]
 
+    pairs_file = Path(args.pairs_file) if args.pairs_file else None
+
     sorted_angles = sorted(set(angles))
     per_backend = {}
     for name in backends:
@@ -61,7 +71,11 @@ def main():
                 backend_name=name,
                 n_pairs=args.n_pairs,
                 start_angle=ang, max_angle=ang, angle_step=1,
+                pairs_seed=args.pairs_seed,
+                reach_seed=args.reach_seed,
                 hfm_subset_size=args.hfm_subset_size,
+                pairs_file=pairs_file,
+                dem_stem=tif.stem,
             )
             sub = angle_dir / "summary.csv"
             if sub.exists():

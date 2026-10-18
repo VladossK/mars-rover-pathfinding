@@ -1,5 +1,6 @@
 """Angle-sweep orchestrator with multi-backend dispatcher."""
 from __future__ import annotations
+import csv
 import os
 import sys
 import time
@@ -63,6 +64,84 @@ def generate_pairs(valid_mask: np.ndarray, n_pairs: int, seed: int) -> np.ndarra
     if n < n_pairs:
         raise RuntimeError(f"Only generated {n}/{n_pairs} valid pairs")
     return out
+
+
+def default_pairs_path(H: int, W: int, seed: int, n_pairs: int,
+                       dem_stem: str = "dem") -> Path:
+    cache_dir = config.PROJECT_ROOT / "pairs_cache"
+    return cache_dir / f"pairs_{dem_stem}_{H}x{W}_seed{seed}_n{n_pairs}.csv"
+
+
+def load_pairs_from_csv(path: Path) -> np.ndarray:
+    rows = []
+    with open(path, "r", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        header = next(reader, None)
+        for row in reader:
+            if len(row) < 4:
+                continue
+            rows.append([int(row[0]), int(row[1]), int(row[2]), int(row[3])])
+    if not rows:
+        raise ValueError(f"No pair rows in {path}")
+    return np.asarray(rows, dtype=np.int32)
+
+
+def save_pairs_to_csv(pairs: np.ndarray, path: Path, seed: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["start_row", "start_col", "end_row", "end_col"])
+        w.writerows(pairs.tolist())
+
+
+def load_or_generate_pairs(
+    valid_mask: np.ndarray, n_pairs: int, seed: int,
+    cache_path: Path | None,
+) -> tuple[np.ndarray, Path | None]:
+    """Load pairs from cache if a valid file exists, otherwise generate and save.
+
+    Returns (pairs, cache_path_used).
+    A pair file is reused only when shape == (n_pairs, 4), all indices are in
+    bounds, and every endpoint sits on a valid (non-NoData) cell.
+    """
+    H, W = valid_mask.shape
+
+    if cache_path is not None and cache_path.exists():
+        try:
+            pairs = load_pairs_from_csv(cache_path)
+        except Exception as e:
+            print(f"  pair-cache: could not read {cache_path}: {e}; regenerating")
+            pairs = None
+        if pairs is not None:
+            if pairs.shape != (n_pairs, 4):
+                print(f"  pair-cache: shape {pairs.shape} != requested "
+                      f"({n_pairs}, 4); regenerating")
+            else:
+                in_bounds = (
+                    (pairs[:, 0] >= 0) & (pairs[:, 0] < H) &
+                    (pairs[:, 1] >= 0) & (pairs[:, 1] < W) &
+                    (pairs[:, 2] >= 0) & (pairs[:, 2] < H) &
+                    (pairs[:, 3] >= 0) & (pairs[:, 3] < W)
+                ).all()
+                cells_valid = False
+                if in_bounds:
+                    cells_valid = bool(
+                        valid_mask[pairs[:, 0], pairs[:, 1]].all() and
+                        valid_mask[pairs[:, 2], pairs[:, 3]].all()
+                    )
+                if in_bounds and cells_valid:
+                    print(f"  pair-cache: loaded {n_pairs} pairs from {cache_path}")
+                    return pairs, cache_path
+                print(f"  pair-cache: file invalid for current DEM "
+                      f"(in_bounds={in_bounds}, cells_valid={cells_valid}); "
+                      f"regenerating")
+
+    print(f"  pair-cache: generating {n_pairs} pairs (seed={seed}) ...")
+    pairs = generate_pairs(valid_mask, n_pairs, seed)
+    if cache_path is not None:
+        save_pairs_to_csv(pairs, cache_path, seed)
+        print(f"  pair-cache: saved to {cache_path}")
+    return pairs, cache_path
 
 
 def pick_reach_start(valid_mask: np.ndarray, seed: int) -> tuple[int, int]:
@@ -229,7 +308,7 @@ def run_angle(
     t_io = time.perf_counter()
     reporting.write_angle_csv(angle_rows, angle_dir / "paths.csv")
     reporting.plot_reachability(
-        ctx.elev, dist_2d, ctx.valid_mask, reach_start_rc, sample_path_rc, angle,
+        ctx.elev, dist_2d, ctx.valid_mask, sample_path_rc, angle,
         angle_dir / "reachability.png", ctx.pixel_size,
     )
     print(f"[angle={angle:02d}]   IO done in {time.perf_counter()-t_io:.2f}s", flush=True)
@@ -253,6 +332,10 @@ def run_sweep(
     k_rough: float = config.COST_K_ROUGH,
     hfm_subset_size: int = config.HFM_SUBSET_SIZE,
     verbose: bool = False,
+    pairs_file: Path | None = None,
+    dem_stem: str = "dem",
+    angles: list[int] | None = None,
+    stop_when_full_reach: bool = True,
 ) -> list[AngleResult]:
     H, W = elev.shape
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -276,10 +359,19 @@ def run_sweep(
         elev=surf["elev_filled"], valid_mask=valid_mask, pixel_size=pixel_size,
         H=H, W=W,
         cost_map=surf["cost"], slope_deg=surf["slope_deg"],
+        min_slope_deg=surf["min_slope_deg"],
     )
 
-    print(f"Generating {n_pairs} random pairs (seed={pairs_seed}) ...")
-    pairs = generate_pairs(valid_mask, n_pairs, pairs_seed)
+    cache_path = pairs_file if pairs_file is not None \
+        else default_pairs_path(H, W, pairs_seed, n_pairs, dem_stem=dem_stem)
+    pairs, used_path = load_or_generate_pairs(
+        valid_mask, n_pairs, pairs_seed, cache_path,
+    )
+    if used_path is not None:
+        try:
+            save_pairs_to_csv(pairs, out_dir / "pairs_used.csv", pairs_seed)
+        except Exception:
+            pass
     reach_start_rc = pick_reach_start(valid_mask, reach_seed)
     print(f"Fixed reachability start: {reach_start_rc}")
 
@@ -318,11 +410,16 @@ def run_sweep(
     results: list[AngleResult] = []
     summary_rows: list[dict] = []
 
-    angle = start_angle
-    n_steps = max(1, (max_angle - start_angle) // max(1, angle_step) + 1)
+    if angles is not None:
+        angle_list = [int(a) for a in angles]
+    else:
+        angle_list = list(range(int(start_angle), int(max_angle) + 1,
+                                  max(1, int(angle_step))))
+
+    n_steps = len(angle_list)
     pbar = tqdm(total=n_steps, desc=f"sweep[{backend_name}]", unit="angle",
                 position=0, leave=True, dynamic_ncols=True)
-    while angle <= max_angle:
+    for angle in angle_list:
         t_angle = time.perf_counter()
         res = run_angle(ctx, backend, pairs, angle, reach_start_rc, out_dir,
                          pair_subset, verbose=verbose)
@@ -366,9 +463,8 @@ def run_sweep(
         })
         pbar.update(1)
 
-        if r["unreachable_pct"] == 0.0:
+        if stop_when_full_reach and r["unreachable_pct"] == 0.0:
             print(f"\nAll cells reachable at angle={angle}°. Stopping.")
             break
-        angle += angle_step
     pbar.close()
     return results

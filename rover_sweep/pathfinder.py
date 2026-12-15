@@ -230,7 +230,8 @@ def warmup():
 
 
 # ===========================================================================
-# Lazy Theta* — any-angle A* with line-of-sight relaxation
+# Theta* — any-angle A* with line-of-sight relaxation (basic Theta*: the
+# visibility test runs on every relaxation; this is not Lazy Theta*)
 # ===========================================================================
 
 @njit(cache=True, fastmath=False, boundscheck=False)

@@ -32,6 +32,11 @@ __pycache__/
 # Project outputs (generated, large)
 results/
 results_*/
+!results_dual/
+!results_supplementary/
+results_dual/**/angle_*/reachability.png
+!results_dual/astar/angle_05/reachability.png
+!results_dual/astar/angle_10/reachability.png
 *.log
 results_hybrid_12_log.txt
 

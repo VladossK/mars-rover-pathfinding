@@ -1,309 +1,136 @@
-# Mars Rover Slope-Sweep Reachability
+# Slope-constrained route planning for a Mars rover (MOLA–HRSC, Sharonov crater)
 
-Pathfinding and reachability analysis on Mars DEMs across a range of slope-angle thresholds. Built for university research — three pluggable backends (`astar` / `hybrid` / `hfm`) on a shared cost surface, with reproducible RNG seeds, per-pair CSV output, and publication-ready plots.
+Code, input data and **complete per-route results** behind the EASN 2026 abstract
+*"Shortest route method adaptation for a planetary rover motion with slope limitation based
+on Mars Express topographic data"* and its technical note
+*"Slope-Constrained Route Planning for a Planetary Rover on MOLA–HRSC Topography:
+Implementation and Experimental Procedure"* (V. Vasiļjevs, Riga Technical University).
 
----
-
-## Quick start
-
-```bash
-# Default sweep (1° → 89°, stops when reachable% = 100)
-python run_sweep.py
-
-# One angle, fast baseline
-python run_sweep.py --backend astar --start-angle 15 --max-angle 15
-
-# Research-grade backend on a single angle
-python run_sweep.py --backend hybrid --start-angle 12 --max-angle 12
-
-# Compare all three backends on one or more angles
-python -m rover_sweep.compare --angles 5,10,15 --n-pairs 50
-```
+Every number, table and figure of the technical note can be regenerated from the files in
+this repository. [`docs/CLAIMS.md`](docs/CLAIMS.md) lists each statement of the note with the
+file and script that support it.
 
 ---
 
-## Install
+## 1. What was done
 
-Tested on Python 3.11 / Windows + WSL / 16 GB RAM.
-
-```bash
-conda install conda-forge::gdal
-pip install numpy scipy numba matplotlib tqdm scikit-fmm agd pytest
-```
-
-Optional (GPU `hfm` backend):
-```bash
-pip install cupy-cuda12x   # or cupy-cuda11x depending on toolkit
-```
-
----
-
-## What it computes
-
-For each slope angle θ ∈ [start, max] (default 1°…89°, step 1°):
-
-1. **200 random (start, end) pairs** — same seed every angle, reproducible.
-2. **Pathfinding** between every pair on terrain with slope > θ blocked.
-3. **One full reachability map** from a fixed seed-chosen start point.
-4. Stops early when reachable% reaches 100.
-
-Outputs per angle:
-- `paths.csv` — per-pair stats (length, time, slope along path, climb / descent).
-- `reachability.png` — topography + sample path | reachability heatmap.
-
-Outputs per sweep:
-- `summary.csv` — one row per angle (reachable%, area km², means, fail counts).
-- `unreachable_vs_angle.png` — reachable / unreachable curves + area km² curve.
-
----
-
-## File structure
-
-```
-Rover/
-├── Mars_HRSC_MOLA_BlendDEM_Global_200mp_v2_Test2.tif   # input DEM (2000×2000)
-├── run_sweep.py                                         # CLI launcher
-├── rover_sweep/                                         # main package
-│   ├── config.py             # constants, RNG seeds, cost coefficients
-│   ├── dem_loader.py         # GDAL loader + elevation offset detection
-│   ├── cost_surface.py       # slope, TRI, NoData fill, 3D path utilities
-│   ├── graph_builder.py      # vectorized edge mask + CSR construction (astar)
-│   ├── pathfinder.py         # Numba A* + Theta* + custom binary heap
-│   ├── reachability.py       # scipy Dijkstra + scikit-fmm wrapper
-│   ├── backends.py           # Backend dispatcher: astar | hybrid | hfm
-│   ├── sweep.py              # Angle loop + per-pair pipeline
-│   ├── reporting.py          # CSV writers + matplotlib plots
-│   ├── compare.py            # Multi-backend comparison runner
-│   └── cli.py                # argparse entry
-├── tests/                    # pytest suite (22 tests)
-├── results/                  # output (default --out)
-├── reachability_map.py       # original prototype (untouched, for reference)
-└── rover_pathfinder.py       # original prototype (untouched)
-```
-
----
-
-## Backends
-
-| Backend | Reachability | Pathfinding | Cost model | Speed | Accuracy |
-|---|---|---|---|---|---|
-| `astar` | scipy CSR Dijkstra, 8-conn | Numba A* 8-conn | `cost = h_dist`, slope hard-block | ★★★★★ (~170 ms/path) | baseline |
-| `hybrid` | scikit-fmm 2nd-order eikonal | Numba Theta* (any-angle) | 3D dist × (1 + k·tan θ) × (1 + r·TRI) | ★★ (slow, 20–90 s/path on 4M grid) | research-grade |
-| `hfm` | scikit-fmm + cost (CPU) / agd HFM (GPU) | FMM gradient backtrack / agd geodesic | same as `hybrid`, isotropic Riemannian | ★★★ GPU / ★ CPU | max accuracy |
-
-GPU auto-detection in `hfm`: `cupy` + `agd.Eikonal` + CUDA test run. Falls back to CPU FMM with **red warning** if any check fails.
-
-### Algorithm references
-
-- A* — Hart, Nilsson, Raphael 1968.
-- Dijkstra — Dijkstra 1959.
-- Theta* (any-angle A*) — Daniel, Nash, Koenig, Felner, *JAIR* 2010.
-- Fast Marching Method — Sethian, *PNAS* 1996.
-- Anisotropic FMM — Mirebeau, *SIAM J. Numer. Anal.* 2014 / 2019.
-- Terrain Ruggedness Index — Riley, DeGloria, Elliot 1999.
-- Hiking cost model — Tobler 1993.
-
----
-
-## CLI flags
-
-```
-python run_sweep.py [options]
-```
-
-| Flag | Default | Description |
-|---|---|---|
-| `--backend` | `astar` | `astar` / `hybrid` / `hfm` |
-| `--tif PATH` | bundled file | Input GeoTIFF DEM |
-| `--out DIR` | `results` | Output directory |
-| `--start-angle N` | 1 | First angle (°) |
-| `--max-angle N` | 89 | Last angle (hard cap; sweep stops earlier if reach% = 100) |
-| `--angle-step N` | 1 | Step between angles |
-| `--n-pairs N` | 200 | Random (start, end) pairs per angle |
-| `--seed N` | 42 | RNG seed for pairs (reproducible) |
-| `--pixel-size M` | auto | Override pixel size in meters |
-| `--elev-offset V` | `auto` | Elevation offset (`auto` / `none` / number). UInt16 DEM → 32768 |
-| `--k-slope F` | 1.0 | Slope penalty coefficient (cost surface) |
-| `--k-rough F` | 0.0 | Roughness (TRI) coefficient — disabled by default on Mars terrain |
-| `--hfm-subset-size N` | 30 | Number of pairs used by `hfm` per angle (HFM is expensive) |
-| `--verbose` `-v` | off | Print one line per pair |
-
-### Examples
-
-```bash
-# Adaptive sweep, default backend (stops when reach=100%)
-python run_sweep.py
-
-# Single angle, hybrid backend, 50 pairs
-python run_sweep.py --backend hybrid --start-angle 10 --max-angle 10 --n-pairs 50
-
-# Custom angle range, step 2°
-python run_sweep.py --start-angle 3 --max-angle 21 --angle-step 2
-
-# Enable TRI roughness penalty for ablation study
-python run_sweep.py --backend hybrid --start-angle 12 --max-angle 12 --k-rough 0.5
-
-# HFM at 15°, on GPU machine (auto-detects CUDA)
-python run_sweep.py --backend hfm --start-angle 15 --max-angle 15
-
-# HFM subset of 20 pairs (laptop CPU mode)
-python run_sweep.py --backend hfm --start-angle 15 --max-angle 15 --hfm-subset-size 20
-
-# Multi-backend comparison
-python -m rover_sweep.compare --angles 5,10,15 --n-pairs 50 --out results_compare
-```
-
----
-
-## CSV schema
-
-### Per-angle `paths.csv`
-
-| Column | Meaning |
+| | |
 |---|---|
-| `iteration` | Pair index (1…N) |
-| `backend` | `astar` / `hybrid` / `hfm` |
-| `start_row`, `start_col` | Start cell in DEM grid |
-| `end_row`, `end_col` | End cell in DEM grid |
-| `success` | 1 = path found, 0 = failure |
-| `vec_2d_m` | Straight-line ground distance (meters) |
-| `vec_3d_m` | Straight-line distance including Δz |
-| `path_len_m` | 2D length of actual path |
-| `path_len_3d_m` | 3D length along terrain |
-| `path_max_slope_deg` | Max per-edge slope along path |
-| `path_mean_slope_deg` | Mean per-edge slope |
-| `climb_m`, `descent_m` | Total ascending / descending vertical |
-| `time_ms` | Compute time for this pair |
-| `detour_factor` | `path_len_m / vec_2d_m` |
-| `fail_reason` | `""` / `NO_PATH` / `DETOUR_RUNAWAY` |
+| Terrain | MOLA–HRSC blended DEM, 200 m/pixel, 2000 × 2000 window around Sharonov crater (`Mars_HRSC_MOLA_BlendDEM_Global_200mp_v2_Test2.tif`) |
+| Traversability | 8-connected grid; a move between neighbouring cells a→b is allowed iff `atan(|z(b)−z(a)| / d) ≤ θ`, d = 200 m or 200√2 m (**per-edge rule**, the same for every component) |
+| Thresholds θ | 1–20° step 1°, 25–50° step 5°, 60–90° step 10° (30 values) |
+| Routes | 200 random start–goal pairs, seed 42, identical for every θ and both planners — [`pairs_cache/…_seed42_n200.csv`](pairs_cache/) |
+| Planner 1: A\* | cost = horizontal length, Euclidean heuristic (`rover_sweep/pathfinder.py: astar_core`) |
+| Planner 2: Dijkstra + Theta\* | reachability: single-source Dijkstra (scipy CSR) on the same per-edge graph; routes: Theta\* whose individual steps and line-of-sight tests use the same per-edge rule; segment cost = 3D length × mean of `c = 1 + 1·tan σ` at its two end cells (`k_slope = 1`, `k_rough = 0`) |
+| Reachability map | Dijkstra from the fixed point (1000, 976), drawn with seed 7777 (`sweep.pick_reach_start`) |
+| Failure criteria | no feasible path; path longer than 5 × straight line (`config.MAX_PATH_DETOUR_FACTOR`) |
+| Metric | η = path length / straight-line distance (2D); per threshold: mean length / mean straight line over solved routes; overall: mean over the 30 thresholds |
 
-### `summary.csv`
+Implementation details: `rover_sweep/backends.py` (`AstarBackend`, `HybridBackend`),
+`rover_sweep/graph_builder.py` (per-edge mask, CSR graph), `rover_sweep/pathfinder.py`
+(Numba A\* and Theta\*), `rover_sweep/sweep.py` (experiment loop, CSV output).
+The `hfm` backend (fast marching) and `percolation.py` were explored during development and
+are **not** used for the reported results.
 
-| Column | Meaning |
-|---|---|
-| `angle` | Slope threshold (°) |
-| `backend` | Backend used |
-| `n_success`, `n_fail` | Pair-success counts |
-| `mean_vec_2d_m`, `mean_vec_3d_m` | Mean straight-line distances |
-| `mean_path_len_m`, `mean_path_len_3d_m` | Mean path lengths |
-| `mean_path_max_slope_deg`, `mean_path_mean_slope_deg` | Per-path slope stats |
-| `mean_climb_m`, `mean_descent_m` | Mean vertical work |
-| `mean_time_ms` | Mean compute time per path |
-| `reachable_pixels`, `unreachable_pixels` | From reachability map |
-| `reachable_pct`, `unreachable_pct` | Fractions of valid cells |
-| `nodata_pct` | Fraction of NoData cells (constant across sweep) |
-| `area_total_km2`, `area_reachable_km2`, `area_unreachable_km2` | Areas |
-| `full_reach_time_s` | Time to compute the reachability map |
-
----
-
-## Cost surface (used by `hybrid` and `hfm`)
+## 2. Results (stored, not re-generated)
 
 ```
-cost[r, c] = (1 + k_slope · tan(slope_rad)) · (1 + k_rough · TRI_norm)
+results_dual/
+├── astar/                 A*, 30 thresholds × 200 routes      (run 14.05.2026)
+│   ├── angle_XX/paths.csv           one row per route
+│   ├── summary.csv                  one row per threshold
+│   ├── pairs_used.csv
+│   ├── angle_05/reachability.png    Figure 1 (5°) of the note / article
+│   ├── angle_10/reachability.png    Figure 1 (10°)
+│   └── unreachable_vs_angle.png     Figure 3
+├── hybrid/                Dijkstra + Theta*, θ = 1–50°        (run 14–15.05.2026)
+└── hybrid_60_90/          Dijkstra + Theta*, θ = 60–90°       (run 28–29.05.2026, same pairs)
 ```
 
-- `slope_rad` — max 8-neighbor slope at cell (radians).
-- `TRI_norm` — Terrain Ruggedness Index normalized by mean over valid cells.
-- Invalid cells (NoData / slope > θ) → cost = +∞.
+The hybrid sweep over all 30 thresholds (`run_hybrid_full.py`) was stopped after 50° because
+Theta\* is slow at large thresholds; θ = 60–90° was then computed separately with
+`run_hybrid_tail.py` on the same pair file (Section 5 of the note). The other route PNGs
+(`angle_XX/reachability.png`) are not committed (~74 MB); they are regenerated by the sweep.
 
-Defaults (`config.py`): `k_slope = 1.0`, `k_rough = 0.0`. TRI disabled by default because on rough Mars terrain it pushes Theta* into long detours.
-
-For a paper ablation: run with `--k-rough 0.5` and compare against `--k-rough 0.0`.
-
----
-
-## Reproducibility
-
-- All RNG paths derived from two integer seeds in `config.py`:
-  - `PAIRS_SEED = 42` — controls the 200 (start, end) pairs (same across all angles, all backends).
-  - `REACH_SEED = 7777` — controls the single fixed reachability map start point.
-- `config.get_backend_versions()` records library versions for embedding in paper appendix.
-- Same seed → identical CSV rows.
-
----
-
-## Logging
-
-The runner prints staged progress so you always know which step is running:
+Supplementary measurements quoted in Section 7 of the note:
 
 ```
-[init] Pre-warming Numba kernels ...
-[init]   warmup done in 4.2s
-[init] Building shared cost surfaces (slope, TRI, cost map) ...
-[init]   cost surface built in 0.8s  (slope.max=51.0°  TRI.max=184.4m)
-Generating 200 random pairs (seed=42) ...
-Fixed reachability start: (1000, 976)
-
-[angle=12] backend=hybrid prepare ...
-[angle=12]   prepare done in 0.3s
-[angle=12] reachability from (1000, 976) ...
-[angle=12]   reachability done in 2.7s
-[angle=12]   reach%=68.438  unreach=1,262,470 px = 50498.8 km^2
-[angle=12] pathfinding 200 pairs ...
-  paths[hybrid,12d]:  47%|██████  | 94/200 [12:30<14:00, t=8400ms, ok=68, fail=26, mean_ms=7800]
+results_supplementary/
+├── metrics_by_angle.csv, table2.csv, fixed_set_*.csv, detour_failures.csv   ← analysis/note_numbers.py
+├── theta_instrumented*.csv     expanded nodes / visibility checks / segment length ← experiments/theta_instrumented.py
+├── length_only*.csv            Theta* with a pure-length objective              ← experiments/length_only.py
+├── reproduce_check.csv         54 routes re-run and compared with results_dual   ← experiments/reproduce_check.py
+└── routes/                     route vertices for Figure 2                       ← experiments/reproduce_check.py
+figures/Figure2_*.png, Figure4_*.png                                              ← analysis/make_figures.py
 ```
 
-`-v` / `--verbose` prints one line per pair.
-
----
-
-## Tests
+## 3. Reproducing
 
 ```bash
-python -m pytest tests/ -x
+py -3.11 -m pip install -r requirements.txt      # exact versions: requirements-lock.txt
+# GDAL on Windows: conda install -c conda-forge gdal  (or a binary wheel)
+
+# (a) headline numbers and all tables, from the stored CSVs (seconds)
+py -3.11 compute_abstract_metrics.py      # A* 1.156, hybrid 1.114, length -3.65 %
+py -3.11 analysis/note_numbers.py         # every number of Section 7 + Table 2
+
+# (b) check that this code produces the stored results (~5 min)
+py -3.11 experiments/reproduce_check.py   # 54 routes, both planners, 6 thresholds
+
+# (c) supplementary measurements (Section 7)
+py -3.11 experiments/theta_instrumented.py   # pairs 1-4, 30 thresholds (~1 h)
+py -3.11 experiments/length_only.py          # 30 pairs, 30-90 deg
+
+# (d) figures
+py -3.11 analysis/make_figures.py
+
+# (e) full re-run of the experiment (hours; overwrites results_dual/)
+py -3.11 run_dual_sweep.py        # A* and hybrid, 30 thresholds
+py -3.11 run_hybrid_tail.py       # hybrid 60-90 deg only (as in the reported run)
+
+# unit tests
+py -3.11 -m pytest -q
 ```
 
-22 tests covering:
-- Cost surface (slope, TRI, NoData fill, 3D path length, slope stats).
-- Graph builder + scipy Dijkstra.
-- A* pathfinder (path correctness, wall avoidance, generation counter heap).
-- Theta* (path ≤ A* length, LoS check, obstacle avoidance, buffer reuse).
-- FMM reachability (analytical parity, cost scaling).
+Timing conditions (`time_ms` in `paths.csv`): Intel Core i5-10400F (6C/12T, 2.9 GHz base),
+16 GB DDR4-2666, Windows 11, Python 3.11 (library versions of the May 2026 run were not
+recorded; the 2026-12 re-check used `requirements-lock.txt`); single-threaded kernels; Numba JIT compilation excluded (warm-up before the sweep); wall-clock time of one
+`find_path` call only (graph preparation, reachability map and file output excluded). A\*
+re-initialises its 4·10⁶-element `g`/`prev` arrays on every query, Theta\* uses a generation
+counter instead.
 
----
+## 4. CSV columns
 
-## Performance budget
+`paths.csv`: `iteration` (pair id, 1–200), `start_row/col`, `end_row/col`, `success`,
+`vec_2d_m` (straight line), `path_len_m` (2D path length, used for η), `detour_factor`
+(= `path_len_m / vec_2d_m`), `time_ms`, `fail_reason` (`NO_PATH`, `DETOUR_RUNAWAY`).
 
-Per-angle wall time on 4 M-cell DEM (2000×2000), 8-core CPU laptop:
+`path_len_3d_m`, `path_max_slope_deg`, `path_mean_slope_deg`, `climb_m`, `descent_m` are
+computed from the **path vertices**. For A\* every grid cell is a vertex; for Theta\* the
+vertices are the ends of straight segments up to hundreds of kilometres long, so for the
+hybrid planner these five columns are approximations and are **not comparable** with A\*.
+None of them is used in the abstract or the technical note.
 
-| Stage | astar | hybrid | hfm (CPU) | hfm (CUDA) |
-|---|---|---|---|---|
-| Cost surfaces build | once, ~3 s | once, ~3 s | once, ~3 s | once, ~3 s |
-| Edge mask + CSR | 1–2 s | — | — | — |
-| Reachability (1×) | 3–15 s | 2–5 s | 8–20 s | 0.5–1 s |
-| 200 paths | 30–90 s | 30–250 min | 50–150 min | 4–8 min |
-| Plot + CSV | ~3 s | ~3 s | ~3 s | ~3 s |
-| **Per angle** | **~45–120 s** | **30 min – 4 h** | **50–150 min** | **5–10 min** |
+`summary.csv`: per-threshold means over solved routes, `reachable_pct`, inaccessible area
+(`area_unreachable_km2`, cell area = 0.04 km²), Dijkstra time of the reachability map.
 
-`hfm` on laptop CPU is for spot checks (subset of 20–30 pairs). For full 200-pair sweeps at `hfm`, run on a CUDA machine.
+## 5. Limitations (as stated in the technical note)
 
----
+1. The DEM is equirectangular; at ~27° N a pixel spans ≈ 178 m east–west, but 200 m is
+   assumed on both axes. This slightly underestimates east–west slopes and areas, equally for
+   both planners; it does not change the comparison, but absolute traversability would need
+   the correction. No recalculation was made.
+2. The hybrid planner minimises slope-weighted 3D length (Eq. 2 of the note), A\* minimises
+   horizontal length; η is measured on 2D length for both. A pure-length variant is reported
+   in `results_supplementary/length_only*.csv`.
+3. The cost of a Theta\* segment uses its two end cells only; the line-of-sight test enforces
+   the slope limit on every cell crossed, but intermediate cell costs are not integrated.
+4. Routes longer than 5 × the straight line are counted as failures: 5 routes per planner
+   (pairs 53, 141, 156 at 5°; pair 53 at 6° and 7°) — `results_supplementary/detour_failures.csv`.
+5. Figure 1 of the abstract came from an earlier exploratory run with a stricter per-cell
+   rule; the per-edge map of the final run is `results_dual/astar/angle_10/reachability.png`.
+6. The GeoTIFF window carries no georeferencing (GeoTransform is identity); the pixel size is
+   taken from `config.PIXEL_SIZE = 200`.
 
-## Known limitations
-
-1. **`hybrid` Theta* on dense cost surfaces** — LoS check is per-relax. On 4 M-cell grids over high-relief terrain, paths take 20–90 s/path. ~40–50 % of pairs hit `DETOUR_RUNAWAY` (capped at 5× straight-line) when `k_rough` > 0. Workaround: keep `--k-rough 0.0`, or implement Lazy Theta*.
-2. **Reachability semantics differ between backends**:
-   - `astar` uses edge-based slope check (cell passable if at least one neighbor edge ≤ θ).
-   - `hybrid` / `hfm` use cell-based slope check (cell passable only if max-neighbor slope ≤ θ).
-   - Cell-based is stricter — `hybrid`/`hfm` typically report lower reach%. Both are valid; document in Methods.
-3. **GeoTransform** may be missing in cropped TIFFs — falls back to `config.PIXEL_SIZE = 200.0`.
-4. **agd CPU mode** requires precompiled HFM binaries (`FileHFM_binary_dir.txt`). Without them, only CUDA path works. Without CUDA, `hfm` backend falls back to scikit-fmm + gradient backtracking — still 2nd-order accurate, but not Riemannian.
-
----
-
-## Citation
-
-If this code or its results are used in a publication, cite:
-
-- Sethian, J. A. (1996). A fast marching level set method for monotonically advancing fronts. *PNAS*, 93(4), 1591–1595.
-- Daniel, K., Nash, A., Koenig, S., Felner, A. (2010). Theta*: Any-angle path planning on grids. *JAIR*, 39, 533–579.
-- Mirebeau, J.-M. (2019). Riemannian fast-marching on Cartesian grids using Voronoi's first reduction. *SIAM J. Numer. Anal.*, 57(6), 2608–2655.
-- Riley, S. J., DeGloria, S. D., Elliot, R. (1999). A terrain ruggedness index that quantifies topographic heterogeneity. *Intermountain Journal of Sciences*, 5(1–4), 23–27.
-- Tobler, W. (1993). Three Presentations on Geographical Analysis and Modeling. NCGIA Technical Report 93-1.
-
----
-
-## License
-
-Research code, no warranty. Use at your own risk.
+`legacy/` holds the first prototype scripts and their outputs (lengths in pixels); nothing
+there is used for the reported results — see [`legacy/README.md`](legacy/README.md).

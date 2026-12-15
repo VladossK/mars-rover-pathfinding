@@ -1,0 +1,12 @@
+# Exact environment in which experiments/reproduce_check.py re-ran 54 routes of
+# results_dual/ and matched every stored path length (2026-12-15):
+# Python 3.11.9, Windows 11 (10.0.26100), Intel Core i5-10400F, 16 GB RAM.
+# GDAL 3.10.2 was installed from a binary wheel (see requirements.txt).
+numpy==2.4.2
+scipy==1.17.1
+numba==0.65.1
+llvmlite==0.47.0
+matplotlib==3.10.8
+scikit-fmm==2025.6.23
+tqdm==4.67.3
+pytest==9.0.3

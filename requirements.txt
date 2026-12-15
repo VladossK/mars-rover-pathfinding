@@ -32,16 +32,16 @@ pytest>=7.4
 # Without these, the `hfm` backend silently falls back to CPU scikit-fmm.
 # Verified working on Windows 11 + RTX 3050 + driver 591.86 (CUDA 13.1 capable).
 # If you do NOT want GPU, leave the entire block commented out.
-cupy-cuda12x>=14.0
-agd>=0.2.16
+# cupy-cuda12x>=14.0
+# agd>=0.2.16
 # Windows-only: cupy ships without CUDA runtime DLLs and the system NVIDIA
 # driver alone does not provide nvrtc/cublas/cufft/etc. These pip wheels
 # bundle them so no CUDA Toolkit install is required. On Linux these are
 # usually pulled in automatically as cupy dependencies.
-nvidia-cuda-nvrtc-cu12
-nvidia-cuda-runtime-cu12
-nvidia-cublas-cu12
-nvidia-cufft-cu12
-nvidia-curand-cu12
-nvidia-cusparse-cu12
-nvidia-cusolver-cu12
+# nvidia-cuda-nvrtc-cu12
+# nvidia-cuda-runtime-cu12
+# nvidia-cublas-cu12
+# nvidia-cufft-cu12
+# nvidia-curand-cu12
+# nvidia-cusparse-cu12
+# nvidia-cusolver-cu12
